@@ -1,0 +1,86 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>probe3</title>
+<style>body{background:#0b0d12;color:#9f9;font:12px/1.45 ui-monospace,monospace;margin:0;padding:12px}#status{font-size:16px;font-weight:700;color:#ff0}#out{white-space:pre-wrap;word-break:break-word}</style></head>
+<body><div id="status">RUNNING</div><pre id="out"></pre>
+<script>
+(function(){
+  var q=new URLSearchParams(location.search), which=q.get('t')||'wan';
+  var log={t:'sse-'+which,start:Date.now(),steps:[]};
+  function add(k,v){log.steps.push({k:k,v:v});render();}
+  function render(){document.getElementById('out').textContent=JSON.stringify(log,null,1);}
+  function done(ok){log.end=Date.now();log.ms=log.end-log.start;log.result=ok?'OK':'FAIL';document.getElementById('status').textContent=ok?'DONE_OK':'DONE_FAIL';document.title=log.result;render();}
+  render();
+  var HOSTS={wan:'https://upsampler-wan-2-2-14b-text-to-video.hf.space',ltx2:'https://lightricks-ltx-2-3.hf.space',ltxv:'https://lightricks-ltx-video-distilled.hf.space'};
+  var NEG='色调艳丽, 过曝, 静态, 细节模糊不清, 字幕, 风格, 作品, 画作, 画面, 静止, 整体发灰, 最差质量, 低质量, JPEG压缩残留';
+  var prompt='A majestic peacock dancing in the rain in an Indian village, cinematic, slow motion, detailed feathers';
+  var data,fn;
+  if(which==='wan'){fn='generate_video';data=[prompt,'9:16 (480x832)',4,NEG,5.0,1,1,-1,true];}
+  else if(which==='ltx2'){fn='generate_video';data=[null,prompt,8,false,42,true,768,512];}
+  else if(which==='ltxv'){fn='text_to_video';data=[prompt,'worst quality, blurry', '','',832,480,'text-to-video',6.0,9,0,true,3.0,true];}
+  var host=HOSTS[which];
+  function sseFetch(url,label){
+    return fetch(url).then(function(r){
+      add(label+'_head',{ok:r.ok,status:r.status,type:r.type});
+      if(!r.ok||!r.body) throw new Error('sse status '+r.status);
+      var rd=r.body.getReader(),dec=new TextDecoder(),buf='',n=0,t0=Date.now();
+      return new Promise(function(res,rej){
+        (function pump(){
+          rd.read().then(function(x){
+            if(x.done){res({ev:n,ms:Date.now()-t0,note:'stream end'});return;}
+            buf+=dec.decode(x.value,{stream:true});n++;
+            var i;while((i=buf.indexOf('\n\n'))>=0){
+              var b=buf.slice(0,i);buf=buf.slice(i+2);
+              var ev='message',dl=[];
+              b.split('\n').forEach(function(l){if(l.indexOf('event:')===0)ev=l.slice(6).trim();else if(l.indexOf('data:')===0)dl.push(l.slice(5).trim());});
+              if(n<=4||ev==='complete'||ev==='error')add(label+'_ev',{ev:ev,d:(dl.join('\n')||'').slice(0,300),ms:Date.now()-t0});
+              if(ev==='complete'){res({ev:n,ms:Date.now()-t0,data:dl.join('\n').slice(0,700)});return;}
+              if(ev==='error'){rej(new Error((dl.join('\n')||'').slice(0,400)));return;}
+            }
+            pump();
+          }).catch(rej);
+        })();
+      });
+    });
+  }
+  function sseES(url,label){
+    return new Promise(function(res,rej){
+      var t0=Date.now(),es=new EventSource(url),n=0;
+      function on(ev){return function(e){n++;var d=(e&&e.data)||'';if(n<=3||ev==='complete'||ev==='error')add(label+'_ev',{ev:ev,d:String(d).slice(0,300),ms:Date.now()-t0});
+        if(ev==='complete'){es.close();res({ev:n,ms:Date.now()-t0,data:String(d).slice(0,700)});}
+        if(ev==='error'){es.close();rej(new Error(String(d).slice(0,300)));}
+      };}
+      ['generating','complete','error','heartbeat'].forEach(function(k){es.addEventListener(k,on(k));});
+      es.onerror=function(){ if(n===0){ add(label+'_conn_err',{ms:Date.now()-t0,rs:es.readyState}); } };
+      setTimeout(function(){ if(es.readyState!==2){ add(label+'_timeout',{n:n}); es.close(); rej(new Error('timeout')); } },300000);
+    });
+  }
+  (async function(){
+    try{
+      var t0=Date.now();
+      var p=await fetch(host+'/gradio_api/call/'+fn,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:data,session_hash:'pr3'+Math.floor(Math.random()*1e6)})});
+      var tx=await p.text();
+      add('post',{ok:p.ok,status:p.status,ms:Date.now()-t0,body:tx.slice(0,200)});
+      if(!p.ok) throw new Error(tx.slice(0,300));
+      var ev=JSON.parse(tx).event_id;
+      var url=host+'/gradio_api/call/'+fn+'/'+ev;
+      var A=null,B=null;
+      try{ A=await sseFetch(url,'A_nohdr'); add('A_ok',A); }
+      catch(e){ add('A_fail',{msg:String(e&&e.message||e).slice(0,300)}); }
+      if(!A){
+        try{ B=await sseES(url,'B_es'); add('B_ok',B); }
+        catch(e){ add('B_fail',{msg:String(e&&e.message||e).slice(0,300)}); }
+      }
+      var ok=!!(A||B);
+      if(ok){ var s=(A||B).data||''; try{var arr=JSON.parse(s); var u=arr&&arr[0]&&(arr[0].url||arr[0].path); add('url',String(u).slice(0,300));
+          if(u){ var fr=await fetch(u); var fb=fr.ok?await fr.blob():null; add('file_fetch',{ok:fr.ok,status:fr.status,type:fr.type,size:fb?fb.size:0});
+            if(fb){ var v=document.createElement('video'); v.muted=true; v.playsInline=true; v.src=URL.createObjectURL(fb);
+              var meta=await new Promise(function(res){v.onloadedmetadata=function(){res({w:v.videoWidth,h:v.videoHeight,d:v.duration});};v.onerror=function(){res({err:'vid err'});};setTimeout(function(){res({err:'timeout'});},8000);});
+              add('video_meta',meta);
+            }
+          }
+        }catch(e){ add('parse_fail',String(e)); } }
+      done(ok);
+    }catch(e){ add('fatal',String(e&&e.stack||e).slice(0,600)); done(false); }
+  })();
+})();
+</script></body></html>
