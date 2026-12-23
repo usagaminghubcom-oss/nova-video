@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nova Video probe</title>
+<style>
+  body { background:#0b0d12; color:#9f9; font:12px/1.45 ui-monospace,Menlo,consolas,monospace; margin:0; padding:12px; }
+  #status { font-size:16px; font-weight:700; color:#ff0; margin-bottom:8px; }
+  #out { white-space:pre-wrap; word-break:break-word; color:#8f8; }
+</style>
+</head>
+<body>
+<div id="status">RUNNING</div>
+<pre id="out"></pre>
+<script src="engine.js"></script>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search), t = q.get('t') || 'info';
+  var log = { t: t, start: Date.now(), steps: [] };
+  function render() { document.getElementById('out').textContent = JSON.stringify(log, null, 1); }
+  function add(k, v) { log.steps.push({ k: k, v: v }); render(); }
+  function done(ok) {
+    log.end = Date.now(); log.ms = log.end - log.start; log.result = ok ? 'OK' : 'FAIL';
+    document.getElementById('status').textContent = ok ? 'DONE_OK' : 'DONE_FAIL';
+    document.title = log.result + ' ' + t;
+    render();
+  }
+  render();
+  (async function () {
+    try {
+      if (t === 'info') { await NV.probeInfo(log, add); done(true); }
+      else if (t === 'wan' || t === 'ltx2' || t === 'ltxv' || t === 'flux') {
+        await NV.probeReal(log, add, t);
+        var last = log.steps[log.steps.length - 1] || {};
+        done(!/^error_/.test(last.k || ''));
+      } else if (t === 'anim') {
+        var imgs = [];
+        for (var i = 0; i < 3; i++) {
+          var c = document.createElement('canvas'); c.width = 720; c.height = 1280;
+          var g = c.getContext('2d');
+          var gr = g.createLinearGradient(0, 0, 720, 1280);
+          gr.addColorStop(0, i === 0 ? '#123' : i === 1 ? '#321' : '#132');
+          gr.addColorStop(1, i === 0 ? '#f80' : i === 1 ? '#08f' : '#8f0');
+          g.fillStyle = gr; g.fillRect(0, 0, 720, 1280);
+          g.fillStyle = '#fff'; g.font = 'bold 120px sans-serif'; g.fillText('IMG ' + (i + 1), 120, 640);
+          var bl = await new Promise(function (res) { c.toBlob(res, 'image/png'); });
+          var o = await NV.imgFromBlob(bl);
+          imgs.push(o.img);
+        }
+        var t0 = Date.now();
+        var mv = await NV.renderMotion(imgs, { width: 720, height: 1280, fps: 24, seconds: 10 });
+        add('motion', { ms: Date.now() - t0, mime: mv.mime, ext: mv.ext, size: mv.blob.size });
+        var v = document.createElement('video'); v.muted = true; v.playsInline = true; v.controls = true;
+        v.style.cssText = 'width:180px;display:block;margin-top:8px';
+        v.src = URL.createObjectURL(mv.blob); document.body.appendChild(v);
+        var meta = await new Promise(function (res) {
+          v.onloadedmetadata = function () { res({ w: v.videoWidth, h: v.videoHeight, d: v.duration }); };
+          v.onerror = function () { res({ err: 'video error' }); };
+          setTimeout(function () { res({ err: 'timeout' }); }, 8000);
+        });
+        add('video_meta', meta);
+        done(mv.blob.size > 50000);
+      } else { add('err', 'unknown test'); done(false); }
+    } catch (e) {
+      add('fatal', String(e && e.stack || e)); done(false);
+    }
+  })();
+})();
+</script>
+</body>
+</html>
