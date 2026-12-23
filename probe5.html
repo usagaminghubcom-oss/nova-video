@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>probe5</title>
+<style>body{background:#0b0d12;color:#9f9;font:12px/1.45 ui-monospace,monospace;margin:0;padding:12px}#status{font-size:16px;font-weight:700;color:#ff0}#out{white-space:pre-wrap;word-break:break-word}</style></head>
+<body><div id="status">RUNNING</div><pre id="out"></pre>
+<script type="module">
+  const q=new URLSearchParams(location.search), which=q.get('t')||'wan';
+  const log={t:'client-'+which,start:Date.now(),steps:[]};
+  const add=(k,v)=>{log.steps.push({k:k,v:v});document.getElementById('out').textContent=JSON.stringify(log,null,1);};
+  const done=(ok)=>{log.end=Date.now();log.ms=log.end-log.start;log.result=ok?'OK':'FAIL';document.getElementById('status').textContent=ok?'DONE_OK':'DONE_FAIL';document.title=log.result;document.getElementById('out').textContent=JSON.stringify(log,null,1);};
+  document.getElementById('out').textContent=JSON.stringify(log,null,1);
+  const HOST={wan:'https://upsampler-wan-2-2-14b-text-to-video.hf.space',ltx2:'https://lightricks-ltx-2-3.hf.space',ltxv:'https://lightricks-ltx-video-distilled.hf.space',flux:'https://black-forest-labs-flux-1-schnell.hf.space'};
+  const NEG='色调艳丽, 过曝, 静态, 细节模糊不清, 字幕, 风格, 作品, 画作, 画面, 静止, 整体发灰, 最差质量, 低质量, JPEG压缩残留';
+  const prompt='A majestic peacock dancing in the rain in an Indian village, cinematic, slow motion, detailed feathers';
+  const args={wan:['/generate_video',[prompt,'9:16 (480x832)',4,NEG,5.0,1,1,-1,true]],
+    ltx2:['/generate_video',[null,prompt,8,false,42,true,768,512]],
+    ltxv:['/text_to_video',[prompt,'worst quality, blurry','','',832,480,'text-to-video',6.0,9,0,true,3.0,true]],
+    flux:['/infer',['a peacock dancing in the rain, cinematic, detailed',42,false,720,1280,4]]};
+  (async()=>{
+    try{
+      const t0=Date.now();
+      const mod=await import('https://cdn.jsdelivr.net/npm/@gradio/client/dist/index.min.js');
+      add('import',{ok:true,mod:Object.keys(mod),ms:Date.now()-t0});
+      const t1=Date.now();
+      const app=await mod.Client.connect(HOST[which],{events:['data','status']});
+      add('connect',{ok:true,ms:Date.now()-t1,session:app.session_hash,api:app.api_prefix});
+      const t2=Date.now();
+      let last=0;
+      const res=await app.submit(...args[which]).on('data',r=>{ const n=Date.now()-t2; if(n-last>8000){last=n; add('data_tick',{ms:n,head:JSON.stringify(r).slice(0,200)});} });
+      add('done',{ok:true,ms:Date.now()-t2});
+      const d=res.data;
+      add('result',{data:(Array.isArray(d)?d:[]).map(x=>x&&x.url?{url:x.url,size:x.size,orig:x.orig_name}:x).slice(0,3)});
+      const u=Array.isArray(d)&&d[0]&&d[0].url;
+      if(u){ const fr=await fetch(u); const fb=fr.ok?await fr.blob():null;
+        add('file_fetch',{ok:fr.ok,status:fr.status,type:fr.type,size:fb?fb.size:0});
+        if(fb&&which!=='flux'){ const v=document.createElement('video'); v.muted=true; v.playsInline=true; v.src=URL.createObjectURL(fb);
+          const meta=await new Promise(r=>{v.onloadedmetadata=()=>r({w:v.videoWidth,h:v.videoHeight,d:v.duration});v.onerror=()=>r({err:'vid err'});setTimeout(()=>r({err:'timeout'}),8000);});
+          add('video_meta',meta);
+        }
+      }
+      done(true);
+    }catch(e){ add('fail',String(e&&e.stack||e).slice(0,700)); done(false); }
+  })();
+</script></body></html>
