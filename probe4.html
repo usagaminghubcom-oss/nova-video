@@ -1,0 +1,63 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>probe4</title>
+<style>body{background:#0b0d12;color:#9f9;font:12px/1.45 ui-monospace,monospace;margin:0;padding:12px}#status{font-size:16px;font-weight:700;color:#ff0}#out{white-space:pre-wrap;word-break:break-word}</style></head>
+<body><div id="status">RUNNING</div><pre id="out"></pre>
+<script>
+(function(){
+  var q=new URLSearchParams(location.search), which=q.get('t')||'wan';
+  var log={t:'es-'+which,start:Date.now(),steps:[]};
+  function add(k,v){log.steps.push({k:k,v:v});render();}
+  function render(){document.getElementById('out').textContent=JSON.stringify(log,null,1);}
+  function done(ok){log.end=Date.now();log.ms=log.end-log.start;log.result=ok?'OK':'FAIL';document.getElementById('status').textContent=ok?'DONE_OK':'DONE_FAIL';document.title=log.result;render();}
+  render();
+  var HOSTS={wan:'https://upsampler-wan-2-2-14b-text-to-video.hf.space',ltx2:'https://lightricks-ltx-2-3.hf.space',ltxv:'https://lightricks-ltx-video-distilled.hf.space'};
+  var NEG='色调艳丽, 过曝, 静态, 细节模糊不清, 字幕, 风格, 作品, 画作, 画面, 静止, 整体发灰, 最差质量, 低质量, JPEG压缩残留';
+  var prompt='A majestic peacock dancing in the rain in an Indian village, cinematic, slow motion, detailed feathers';
+  var data,fn;
+  if(which==='wan'){fn='generate_video';data=[prompt,'9:16 (480x832)',4,NEG,5.0,1,1,-1,true];}
+  else if(which==='ltx2'){fn='generate_video';data=[null,prompt,8,false,42,true,768,512];}
+  else if(which==='ltxv'){fn='text_to_video';data=[prompt,'worst quality, blurry','','',832,480,'text-to-video',6.0,9,0,true,3.0,true];}
+  var host=HOSTS[which];
+  var sess='pr4'+Math.floor(Math.random()*1e6);
+  (async function(){
+    try{
+      var t0=Date.now();
+      var p=await fetch(host+'/gradio_api/call/'+fn,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:data,session_hash:sess})});
+      var tx=await p.text();
+      add('post',{ok:p.ok,status:p.status,ms:Date.now()-t0,body:tx.slice(0,150)});
+      if(!p.ok) throw new Error(tx.slice(0,300));
+      var ev=JSON.parse(tx).event_id;
+      var url=host+'/gradio_api/call/'+fn+'/'+ev+'?session_hash='+sess;
+      add('sse_url',url);
+      var out=await new Promise(function(res,rej){
+        var es=new EventSource(url),n=0,t1=Date.now(),gen=0,conn=0;
+        ['generating','complete','error','heartbeat','message'].forEach(function(k){
+          es.addEventListener(k,function(e){
+            var d=(e&&e.data)||'';n++;
+            if(k==='generating'){gen++; if(gen<=2||gen%20===0)add('ev_gen',{n:gen,d:d.slice(0,80),ms:Date.now()-t1});}
+            else if(k==='heartbeat'){ if(n<4) add('ev_hb',{n:n,ms:Date.now()-t1}); }
+            else add('ev_'+k,{n:n,d:String(d).slice(0,500),ms:Date.now()-t1});
+            if(k==='complete'){es.close();res(String(d));}
+            if(k==='error'&&d){es.close();rej(new Error('server: '+String(d).slice(0,300)));}
+          });
+        });
+        es.onerror=function(){ conn++; if(conn<=3)add('conn_err',{conn:conn,rs:es.readyState,ms:Date.now()-t1}); };
+      });
+      add('complete_ok',{ms:Date.now()-t0});
+      try{
+        var arr=JSON.parse(out); var u=arr&&arr[0]&&(arr[0].url||arr[0].path);
+        add('url',String(u||'').slice(0,300));
+        if(u){
+          var fr=await fetch(u); var fb=fr.ok?await fr.blob():null;
+          add('file_fetch',{ok:fr.ok,status:fr.status,type:fr.type,size:fb?fb.size:0});
+          if(fb){ var v=document.createElement('video'); v.muted=true; v.playsInline=true; v.src=URL.createObjectURL(fb);
+            var meta=await new Promise(function(r){v.onloadedmetadata=function(){r({w:v.videoWidth,h:v.videoHeight,d:v.duration});};v.onerror=function(){r({err:'vid err'});};setTimeout(function(){r({err:'timeout'});},8000);});
+            add('video_meta',meta);
+          }
+        }
+      }catch(e){ add('parse_fail',String(e).slice(0,200)); }
+      done(true);
+    }catch(e){ add('fail',String(e&&e.message||e).slice(0,400)); done(false); }
+  })();
+})();
+</script></body></html>
