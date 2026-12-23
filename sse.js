@@ -1,5 +1,5 @@
 /* Nova Video — SSE layer (overrides NV.gradioCall from engine.js with a CORS-safe version)
-   Plain GET (no custom headers, no preflight) + EventSource fallback. Made by Rohan Thakare */
+   EventSource first (no preflight, auto-retry), plain GET stream as fallback. Made by Rohan Thakare */
 (function () {
   'use strict';
   var NV = window.NV;
@@ -22,10 +22,13 @@
     }
     var j; try { j = JSON.parse(txt); } catch (e) { throw NV.err('bad_response', txt.slice(0, 200)); }
     if (!j.event_id) throw NV.err(NV.classify(txt), txt.slice(0, 200));
-    var sseUrl = host + '/gradio_api/call/' + fn + '/' + j.event_id;
     if (opts.onEvent) opts.onEvent('queued', j.event_id);
 
-    function onBlock(ev, dstr, counter) {
+    function sseUrl() {
+      return host + '/gradio_api/call/' + fn + '/' + j.event_id + '?session_hash=' + encodeURIComponent(NV._sess);
+    }
+
+    function handle(ev, dstr, n) {
       if (ev === 'complete') { var out = null; try { out = JSON.parse(dstr); } catch (e) {} return { done: true, out: out }; }
       if (ev === 'error') {
         var msg = dstr, ej = null; try { ej = JSON.parse(dstr); } catch (e) {}
@@ -34,14 +37,37 @@
       }
       if (ev === 'generating' && opts.onStatus) {
         var p = null; try { var gd = JSON.parse(dstr); if (typeof gd === 'number') p = gd; } catch (e) {}
-        opts.onStatus(p, counter);
+        opts.onStatus(p, n);
       }
-      if (ev === 'heartbeat' && opts.onStatus) opts.onStatus(null, counter);
+      if (ev === 'heartbeat' && opts.onStatus) opts.onStatus(null, n);
       return null;
     }
 
-    async function viaFetch() {
-      var r = await fetch(sseUrl, { signal: signal, cache: 'no-store' });
+    function viaES() {
+      return new Promise(function (resolve, reject) {
+        var es = new EventSource(sseUrl()), n = 0, finished = false;
+        function fin(err, out) { if (finished) return; finished = true; try { es.close(); } catch (e) {} err ? reject(err) : resolve(out); }
+        ['generating', 'complete', 'error', 'heartbeat', 'message'].forEach(function (k) {
+          es.addEventListener(k, function (e) {
+            n++;
+            var res = handle(k, (e && e.data) || '', n);
+            if (res && res.done) fin(null, res.out);
+            else if (res && res.err) fin(res.err);
+          });
+        });
+        es.onerror = function () {
+          if (es.readyState === 2 && n === 0) fin(NV.err('sse_closed', 'SSE connection refused'));
+        };
+        if (signal) signal.addEventListener('abort', function () { fin(NV.err('aborted', 'aborted')); });
+        setTimeout(function () { fin(NV.err('timeout', 'SSE timeout')); }, 900000);
+      });
+    }
+
+    try {
+      return await viaES();
+    } catch (e) {
+      if (!e || e.code !== 'sse_closed') throw e;
+      var r = await fetch(sseUrl(), { signal: signal }).catch(function (x) { throw NV.err('network', String(x)); });
       if (!r.ok || !r.body) throw NV.err('sse_' + r.status, 'stream ' + r.status);
       var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', n = 0;
       while (true) {
@@ -57,42 +83,12 @@
             else if (line.indexOf('data:') === 0) dl.push(line.slice(5).trim());
           });
           n++;
-          var res = onBlock(event, dl.join('\n'), n);
+          var res = handle(event, dl.join('\n'), n);
           if (res && res.done) return res.out;
           if (res && res.err) throw res.err;
         }
       }
       throw NV.err('eof', 'stream ended without a result');
-    }
-
-    function viaES() {
-      return new Promise(function (resolve, reject) {
-        var es = new EventSource(sseUrl), n = 0, finished = false;
-        function fin(err, out) { if (finished) return; finished = true; try { es.close(); } catch (e) {} err ? reject(err) : resolve(out); }
-        ['generating', 'complete', 'error', 'heartbeat', 'message'].forEach(function (k) {
-          es.addEventListener(k, function (e) {
-            var d = (e && e.data) || '';
-            n++;
-            var res = onBlock(k, d, n);
-            if (res && res.done) fin(null, res.out);
-            else if (res && res.err) fin(res.err);
-          });
-        });
-        es.onerror = function () { /* connection error: EventSource retries by itself */ };
-        if (signal) signal.addEventListener('abort', function () { fin(NV.err('aborted', 'aborted')); });
-        setTimeout(function () { fin(NV.err('timeout', 'SSE timeout')); }, 900000);
-      });
-    }
-
-    try {
-      return await viaFetch();
-    } catch (e) {
-      if (e && (e.code === 'aborted')) throw e;
-      var c = String(e && e.code || '');
-      if (c === 'eof' || c === 'network' || c.indexOf('sse_') === 0 || !c) {
-        return await viaES();
-      }
-      throw e;
     }
   };
 })();
